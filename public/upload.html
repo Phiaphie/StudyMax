@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>StudyMax upload</title>
+  <style>
+    :root { color-scheme: light dark; --accent: #5865f2; --bg: #f4f5f7; --card: #fff; --text: #1e1f22; --muted: #5c5e66; --err: #c0392b; --ok: #1f8b4c; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #1e1f22; --card: #2b2d31; --text: #f2f3f5; --muted: #b5bac1; --err: #ff6b5e; --ok: #3ba55d; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
+           font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px; }
+    main { width: 100%; max-width: 460px; background: var(--card); border-radius: 12px; padding: 28px; box-shadow: 0 4px 24px rgb(0 0 0 / .08); }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 20px; }
+    label.drop { display: block; border: 2px dashed var(--muted); border-radius: 10px; padding: 28px 16px; text-align: center; cursor: pointer; }
+    label.drop.over { border-color: var(--accent); }
+    input[type=file] { display: none; }
+    button { width: 100%; margin-top: 16px; padding: 12px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    progress { width: 100%; height: 10px; margin-top: 16px; }
+    .msg { margin-top: 14px; min-height: 1.5em; }
+    .err { color: var(--err); }
+    .ok { color: var(--ok); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Share a file</h1>
+  <p class="sub" id="sub">Checking your link…</p>
+
+  <form id="form" hidden>
+    <label class="drop" id="drop">
+      <input type="file" id="file">
+      <span id="pick">Tap to choose a file, or drop it here</span>
+    </label>
+    <button type="submit" id="go" disabled>Upload</button>
+    <progress id="bar" max="100" value="0" hidden></progress>
+  </form>
+  <p class="msg" id="msg" role="status"></p>
+</main>
+
+<script>
+  const token = location.pathname.split('/').pop();
+  const $ = (id) => document.getElementById(id);
+  const api = `/api/sessions/${encodeURIComponent(token)}`;
+  let info = null;
+  let chosen = null;
+
+  function say(text, kind = '') { $('msg').textContent = text; $('msg').className = `msg ${kind}`; }
+  function size(bytes) {
+    const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
+    while (bytes >= 1024 && i < u.length - 1) { bytes /= 1024; i++; }
+    return `${bytes.toFixed(i && bytes < 10 ? 1 : 0)} ${u[i]}`;
+  }
+
+  async function load() {
+    const res = await fetch(api);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { $('sub').textContent = 'This link can\'t be used.'; return say(body.error || 'Something went wrong.', 'err'); }
+    info = body;
+    $('sub').textContent = `Up to ${size(info.maxFileBytes)}` + (info.folder ? `, filed under ${info.folder}.` : '.') +
+      ' The download link will appear in your Discord channel.';
+    $('form').hidden = false;
+  }
+
+  function choose(file) {
+    chosen = null; $('go').disabled = true; say('');
+    if (!file) return;
+    const ext = (file.name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase();
+    if (file.size > info.maxFileBytes) return say(`That file is ${size(file.size)}. The limit is ${size(info.maxFileBytes)}.`, 'err');
+    if (ext && info.blockedExtensions.includes(ext)) return say(`.${ext} files can't be shared.`, 'err');
+    chosen = file;
+    $('pick').textContent = `${file.name} (${size(file.size)})`;
+    $('go').disabled = false;
+  }
+
+  function put(url, file, contentType) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url);
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) $('bar').value = (e.loaded / e.total) * 100; };
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Storage said ${xhr.status}`)));
+      xhr.onerror = () => reject(new Error('The upload was blocked. If you run this bot, check the R2 CORS setting in the README.'));
+      xhr.send(file);
+    });
+  }
+
+  async function post(path, body) {
+    const res = await fetch(api + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+    return data;
+  }
+
+  $('file').addEventListener('change', (e) => choose(e.target.files[0]));
+  const drop = $('drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); choose(e.dataTransfer.files[0]); });
+
+  $('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!chosen) return;
+    $('go').disabled = true; $('file').disabled = true; $('bar').hidden = false;
+    say('Uploading… keep this page open.');
+    try {
+      const start = await post('/start', { name: chosen.name, size: chosen.size, type: chosen.type });
+      await put(start.uploadUrl, chosen, start.contentType);
+      say('Finishing up…');
+      const done = await post('/complete');
+      $('bar').value = 100;
+      say(done.posted ? 'Done! The download link is now in your Discord channel. You can close this page.'
+                      : `Uploaded, but the bot couldn't post in the channel. Share this link: ${location.origin}${done.downloadUrl}`, 'ok');
+    } catch (err) {
+      say(err.message, 'err');
+      $('go').disabled = false; $('file').disabled = false;
+    }
+  });
+
+  load().catch(() => say('Could not reach StudyMax. Please try again.', 'err'));
+</script>
+</body>
+</html>
