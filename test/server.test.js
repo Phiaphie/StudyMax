@@ -37,7 +37,7 @@ test('full upload flow saves the file and posts a card', async () => {
   const key = new URL(uploadUrl).pathname.slice(1);
   assert.match(key, /^files\/g1\/[a-z2-9]{8}$/);
 
-  ctx.storage.objects.set(key, 1000); // the browser uploads to R2
+  ctx.storage.objects.set(key, 1000); // the browser uploads to storage
   const done = await post(`/api/sessions/${s.token}/complete`);
   assert.equal(done.status, 200);
   const body = await done.json();
@@ -91,4 +91,21 @@ test('expired and unknown links are refused', async () => {
 
 test('unknown download links give 404', async () => {
   assert.equal((await fetch(`${base}/f/doesnotexist`)).status, 404);
+});
+
+test('refuses uploads once the whole storage is full', async () => {
+  ctx.limits.totalStorageBytes = 100;
+  ctx.store.addFile({ id: 'other111', guildId: 'g2', channelId: 'c9', uploaderId: 'u9', name: 'x.zip',
+    size: 95, storageKey: 'kx', createdAt: Date.now() });
+  const s = makeSession(ctx.store);
+  const res = await post(`/api/sessions/${s.token}/start`, { name: 'a.pdf', size: 10 });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /storage is full/);
+});
+
+test('download links keep working for old files', async () => {
+  ctx.store.addFile({ id: 'old22222', guildId: 'g1', channelId: 'c1', uploaderId: 'u1', name: 'old.pdf',
+    size: 5, storageKey: 'files/g1/old22222', createdAt: Date.now() - 400 * 24 * 60 * 60 * 1000 });
+  const dl = await fetch(`${base}/f/old22222`, { redirect: 'manual' });
+  assert.equal(dl.status, 302);
 });

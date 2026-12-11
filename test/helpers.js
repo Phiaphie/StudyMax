@@ -6,8 +6,8 @@ export function fakeStorage() {
   const objects = new Map();
   return {
     objects,
-    async uploadUrl(key) { return `https://fake-r2.test/${key}?signed=1`; },
-    async downloadUrl(key, name) { return `https://fake-r2.test/${key}?download=${encodeURIComponent(name)}`; },
+    async uploadUrl(key) { return `https://fake-storage.test/${key}?signed=1`; },
+    async downloadUrl(key, name) { return `https://fake-storage.test/${key}?download=${encodeURIComponent(name)}`; },
     async stat(key) { return objects.has(key) ? { size: objects.get(key), contentType: null } : null; },
     async remove(key) { objects.delete(key); },
   };

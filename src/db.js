@@ -45,11 +45,9 @@ CREATE TABLE IF NOT EXISTS files (
   size         INTEGER NOT NULL,
   content_type TEXT,
   storage_key  TEXT NOT NULL,
-  created_at   INTEGER NOT NULL,
-  expires_at   INTEGER NOT NULL
+  created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_guild ON files (guild_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_files_expiry ON files (expires_at);
 
 CREATE TABLE IF NOT EXISTS reports (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,7 +64,17 @@ export function openDatabase(path) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  migrate(db);
   return createStore(db);
+}
+
+// Updates databases made by older versions of StudyMax.
+function migrate(db) {
+  // Files used to expire after a few days. Now they're kept until someone deletes them.
+  const columns = db.prepare('PRAGMA table_info(files)').all().map((c) => c.name);
+  if (columns.includes('expires_at')) {
+    db.exec('DROP INDEX IF EXISTS idx_files_expiry; ALTER TABLE files DROP COLUMN expires_at;');
+  }
 }
 
 // All the queries the bot and the web server use live here.
@@ -151,10 +159,10 @@ function createStore(db) {
 
     // ----- files -----
     addFile(file) {
-      q(`INSERT INTO files (id, guild_id, channel_id, uploader_id, folder_id, name, size, content_type, storage_key, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      q(`INSERT INTO files (id, guild_id, channel_id, uploader_id, folder_id, name, size, content_type, storage_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         file.id, file.guildId, file.channelId, file.uploaderId, file.folderId ?? null,
-        file.name, file.size, file.contentType ?? null, file.storageKey, file.createdAt, file.expiresAt,
+        file.name, file.size, file.contentType ?? null, file.storageKey, file.createdAt,
       );
     },
     getFile(id) {
@@ -178,11 +186,12 @@ function createStore(db) {
     guildUsage(guildId) {
       return q('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files WHERE guild_id = ?').get(guildId);
     },
+    // Space used by every server together, so we stay under the storage plan's limit.
+    totalUsage() {
+      return q('SELECT COALESCE(SUM(size), 0) AS bytes, COUNT(*) AS files FROM files').get();
+    },
     deleteFile(id) {
       q('DELETE FROM files WHERE id = ?').run(id);
-    },
-    expiredFiles(now, limit = 100) {
-      return q('SELECT * FROM files WHERE expires_at <= ? LIMIT ?').all(now, limit);
     },
 
     // ----- reports -----

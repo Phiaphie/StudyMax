@@ -36,7 +36,8 @@ export function extensionOf(name) {
 }
 
 // Checks a file before we hand out an upload link. Returns an error message, or null if it's fine.
-export function checkUpload({ name, size }, limits, usedBytes) {
+// `usage` is { serverBytes, totalBytes }: what this Discord server uses, and what all servers use together.
+export function checkUpload({ name, size }, limits, usage) {
   if (!Number.isInteger(size) || size <= 0) return 'That file looks empty.';
   if (size > limits.maxFileBytes) {
     return `That file is ${formatBytes(size)}. The limit is ${formatBytes(limits.maxFileBytes)} per file.`;
@@ -45,10 +46,23 @@ export function checkUpload({ name, size }, limits, usedBytes) {
   if (ext && limits.blockedExtensions.includes(ext)) {
     return `.${ext} files can't be shared, to keep everyone safe from viruses. Try zipping it, or share a different format.`;
   }
-  if (usedBytes + size > limits.serverQuotaBytes) {
-    return `This server is out of space (${formatBytes(usedBytes)} of ${formatBytes(limits.serverQuotaBytes)} used). Old files are deleted automatically, or an admin can /delete some.`;
+  if (usage.totalBytes + size > limits.totalStorageBytes) {
+    return storageFullMessage();
+  }
+  if (usage.serverBytes + size > limits.serverQuotaBytes) {
+    return serverFullMessage(usage.serverBytes, limits);
   }
   return null;
+}
+
+export function storageFullMessage() {
+  return "StudyMax's storage is full right now, so new files can't be added. "
+    + 'Files are kept until someone deletes them, so ask people to remove files they no longer need with /delete, then try again.';
+}
+
+export function serverFullMessage(usedBytes, limits) {
+  return `This server has used all its space (${formatBytes(usedBytes)} of ${formatBytes(limits.serverQuotaBytes)}). `
+    + 'Files are kept until someone deletes them, so remove files you no longer need with /delete to make room.';
 }
 
 export function discordTimestamp(ms, style = 'R') {

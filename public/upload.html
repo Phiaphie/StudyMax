@@ -83,10 +83,22 @@
       xhr.open('PUT', url);
       xhr.setRequestHeader('Content-Type', contentType);
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) $('bar').value = (e.loaded / e.total) * 100; };
-      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Storage said ${xhr.status}`)));
-      xhr.onerror = () => reject(new Error('The upload was blocked. If you run this bot, check the R2 CORS setting in the README.'));
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(storageError(xhr))));
+      xhr.onerror = () => reject(new Error('The upload was blocked. If you run this bot, run "npm run setup-storage" (see the README).'));
       xhr.send(file);
     });
+  }
+
+  // Turns a refusal from the storage service into something people can act on.
+  function storageError(xhr) {
+    const text = (xhr.responseText || '').toLowerCase();
+    if (/cap exceeded|storage cap|quota|insufficient storage|no space/.test(text) || xhr.status === 507) {
+      return "StudyMax's storage is full right now, so your file wasn't saved. Ask people to delete files they no longer need with /delete in Discord, then try again.";
+    }
+    if (xhr.status === 403) {
+      return "The storage service refused this upload. It may be full, or the upload took too long. Please try again, and if it keeps happening tell your server's admin.";
+    }
+    return `The upload didn't go through (storage said ${xhr.status}). Please try again.`;
   }
 
   async function post(path, body) {
