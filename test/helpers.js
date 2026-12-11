@@ -3,13 +3,17 @@ import { loadLimits } from '../src/config.js';
 
 // Pretend storage that keeps "uploaded" files in memory.
 export function fakeStorage() {
-  const objects = new Map();
+  const objects = new Map(); // key -> size
+  const contents = new Map(); // key -> { bytes, contentType }, for files saved by /merge and /convert
   return {
     objects,
+    contents,
     async uploadUrl(key) { return `https://fake-storage.test/${key}?signed=1`; },
     async downloadUrl(key, name) { return `https://fake-storage.test/${key}?download=${encodeURIComponent(name)}`; },
     async stat(key) { return objects.has(key) ? { size: objects.get(key), contentType: null } : null; },
-    async remove(key) { objects.delete(key); },
+    async getBytes(key) { return contents.get(key)?.bytes; },
+    async putBytes(key, bytes, contentType) { objects.set(key, bytes.length); contents.set(key, { bytes, contentType }); },
+    async remove(key) { objects.delete(key); contents.delete(key); },
   };
 }
 

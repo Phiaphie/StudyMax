@@ -4,13 +4,17 @@ import {
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
 } from 'discord.js';
 import {
-  newToken, formatBytes, discordTimestamp, storageFullMessage, serverFullMessage,
+  newToken, newFileId, formatBytes, discordTimestamp, storageFullMessage, serverFullMessage, checkUpload, cleanFileName,
 } from './util.js';
+import { mergeToPdf, convertFile, contentTypeFor, ToolError } from './convert.js';
 import { studyCommandDefinitions, createStudyHandlers, loadStudyLimits } from './study-commands.js';
 
 const EPHEMERAL = MessageFlags.Ephemeral; // only the person who ran the command sees the reply
 const COLOR = 0x5865f2;
 const MAX_FOLDER_NAME = 50;
+const MERGE_SHARED_SLOTS = 5;
+const MERGE_ATTACH_SLOTS = 3;
+const MAX_TOOL_JOBS_AT_ONCE = 2; // merging and converting use a lot of memory, so only a couple run at a time
 
 // ---------- Command definitions (sent to Discord by `npm run register`) ----------
 
@@ -57,6 +61,34 @@ export const commandDefinitions = [
     .addSubcommand((s) => s.setName('reports-channel').setDescription('Where /report messages go (leave empty to turn off)')
       .addChannelOption((o) => o.setName('channel').setDescription('A channel only moderators can see')
         .addChannelTypes(ChannelType.GuildText))),
+
+  (() => {
+    const merge = new SlashCommandBuilder()
+      .setName('merge')
+      .setDescription('Join PDFs, pictures or Word/PowerPoint files into one PDF');
+    for (let n = 1; n <= MERGE_SHARED_SLOTS; n += 1) {
+      merge.addStringOption((o) => o.setName(`file${n}`).setDescription(`${ordinal(n)} file already shared here (name or ID)`).setAutocomplete(true));
+    }
+    for (let n = 1; n <= MERGE_ATTACH_SLOTS; n += 1) {
+      merge.addAttachmentOption((o) => o.setName(`attach${n}`).setDescription(`Or attach a file from your device (goes after the shared files)`));
+    }
+    return merge
+      .addStringOption((o) => o.setName('name').setDescription('Name for the new PDF').setMaxLength(100))
+      .addStringOption((o) => o.setName('folder').setDescription('Put the new PDF in this folder').setAutocomplete(true));
+  })(),
+
+  new SlashCommandBuilder()
+    .setName('convert')
+    .setDescription('Turn a file into a PDF or pictures (Word, PowerPoint, PDF, JPG, PNG…)')
+    .addStringOption((o) => o.setName('to').setDescription('What to turn it into').setRequired(true).addChoices(
+      { name: 'PDF', value: 'pdf' },
+      { name: 'PNG picture(s)', value: 'png' },
+      { name: 'JPG picture(s)', value: 'jpg' },
+      { name: 'WebP picture(s)', value: 'webp' },
+    ))
+    .addStringOption((o) => o.setName('file').setDescription('A file already shared here (name or ID)').setAutocomplete(true))
+    .addAttachmentOption((o) => o.setName('attach').setDescription('Or attach a file from your device'))
+    .addStringOption((o) => o.setName('folder').setDescription('Put the new file in this folder').setAutocomplete(true)),
 
   new SlashCommandBuilder()
     .setName('help')
@@ -112,6 +144,108 @@ export function createHandlers({ store, storage, limits, publicUrl, ai = { enabl
     if (byId && byId.guild_id === interaction.guildId) return byId;
     const matches = store.listFiles(interaction.guildId, { search: value, limit: 2 });
     return matches.length === 1 ? store.getFile(matches[0].id) : null;
+  }
+
+  // ---------- /merge and /convert ----------
+
+  let jobsRunning = 0;
+  const toolUses = new Map(); // user id -> times they used a tool in the last hour
+
+  function toolLimitReached(userId) {
+    const hourAgo = Date.now() - 60 * 60 * 1000;
+    const recent = (toolUses.get(userId) ?? []).filter((t) => t > hourAgo);
+    toolUses.set(userId, recent);
+    return recent.length >= limits.toolsPerUserPerHour;
+  }
+
+  // Shared by /merge and /convert: checks, downloads the files, runs `work`, saves the result
+  // as a new file and posts its download card in the channel.
+  async function runTool(interaction, picks, work) {
+    if (!canUpload(interaction)) {
+      return interaction.reply({ content: "An admin has limited new files in this server to a certain role, and you don't have it.", flags: EPHEMERAL });
+    }
+    if (toolLimitReached(interaction.user.id)) {
+      return interaction.reply({ content: `You've used /merge and /convert ${limits.toolsPerUserPerHour} times in the last hour. Please wait a bit and try again.`, flags: EPHEMERAL });
+    }
+
+    // Find the shared files first, so mistakes get an instant answer.
+    const sources = [];
+    let total = 0;
+    for (const pick of picks) {
+      if (pick.shared) {
+        const file = resolveFile(interaction, pick.shared);
+        if (!file) {
+          return interaction.reply({ content: `I couldn't find **${escape(pick.shared)}**. Pick it from the list, or use its ID from the download card.`, flags: EPHEMERAL });
+        }
+        sources.push({ file });
+        total += file.size;
+      } else {
+        sources.push({ attachment: pick.attachment });
+        total += pick.attachment.size;
+      }
+    }
+    if (total > limits.toolsMaxBytes) {
+      return interaction.reply({ content: `Those files add up to ${formatBytes(total)}. /merge and /convert can handle up to ${formatBytes(limits.toolsMaxBytes)} at a time.`, flags: EPHEMERAL });
+    }
+
+    // The new file goes in the folder they picked, or else the folder of the first shared file.
+    let folderId = sources.find((s) => s.file?.folder_id)?.file.folder_id ?? null;
+    const folderName = interaction.options.getString('folder');
+    if (folderName) {
+      const folder = store.findFolder(interaction.guildId, folderName.trim());
+      if (!folder) return interaction.reply({ content: `There's no folder called **${escape(folderName)}**. Make it first with \`/folder create\`.`, flags: EPHEMERAL });
+      folderId = folder.id;
+    }
+
+    if (jobsRunning >= MAX_TOOL_JOBS_AT_ONCE) {
+      return interaction.reply({ content: "I'm busy with other files right now. Please try again in a minute.", flags: EPHEMERAL });
+    }
+
+    jobsRunning += 1;
+    toolUses.get(interaction.user.id).push(Date.now());
+    try {
+      // Discord wants an answer within 3 seconds, so say "thinking…" while we work.
+      await interaction.deferReply({ flags: EPHEMERAL });
+      const inputs = [];
+      for (const source of sources) {
+        inputs.push(source.file
+          ? { name: source.file.name, bytes: await storage.getBytes(source.file.storage_key) }
+          : { name: cleanFileName(source.attachment.name), bytes: await downloadAttachment(source.attachment) });
+      }
+
+      const result = await work(inputs);
+      const usage = { serverBytes: store.guildUsage(interaction.guildId).bytes, totalBytes: store.totalUsage().bytes };
+      const problem = checkUpload({ name: result.name, size: result.bytes.length }, limits, usage);
+      if (problem) return interaction.editReply({ content: `The new file couldn't be saved. ${problem}` });
+
+      const id = newFileId();
+      const storageKey = `files/${interaction.guildId}/${id}`;
+      const contentType = contentTypeFor(result.ext);
+      await storage.putBytes(storageKey, result.bytes, contentType);
+      store.addFile({
+        id,
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        uploaderId: interaction.user.id,
+        folderId,
+        name: result.name,
+        size: result.bytes.length,
+        contentType,
+        storageKey,
+        createdAt: Date.now(),
+      });
+
+      await interaction.editReply({ content: `✅ ${result.note} The download card is below.` });
+      return interaction.followUp(downloadCard(store.getFile(id), publicUrl));
+    } catch (err) {
+      const message = err instanceof ToolError
+        ? err.message
+        : 'Something went wrong while working on your files. Please try again.';
+      if (!(err instanceof ToolError)) console.error(`Error in /${interaction.commandName}:`, err);
+      return interaction.editReply({ content: message }).catch(() => {});
+    } finally {
+      jobsRunning -= 1;
+    }
   }
 
   const handlers = {
@@ -307,6 +441,46 @@ export function createHandlers({ store, storage, limits, publicUrl, ai = { enabl
       return interaction.reply({ embeds: [embed], flags: EPHEMERAL });
     },
 
+    async merge(interaction) {
+      const picks = [];
+      for (let n = 1; n <= MERGE_SHARED_SLOTS; n += 1) {
+        const value = interaction.options.getString(`file${n}`);
+        if (value) picks.push({ shared: value });
+      }
+      for (let n = 1; n <= MERGE_ATTACH_SLOTS; n += 1) {
+        const attachment = interaction.options.getAttachment(`attach${n}`);
+        if (attachment) picks.push({ attachment });
+      }
+      if (picks.length < 2) {
+        return interaction.reply({ content: 'Pick at least 2 files to merge: shared files with `file1`, `file2`… or attach them with `attach1`, `attach2`…', flags: EPHEMERAL });
+      }
+      return runTool(interaction, picks, async (inputs) => {
+        const bytes = await mergeToPdf(inputs);
+        const wanted = interaction.options.getString('name')?.trim();
+        const name = wanted ? withExtension(cleanFileName(wanted), 'pdf') : `${baseName(inputs[0].name)}-merged.pdf`;
+        return { bytes, name, ext: 'pdf', note: `Merged ${inputs.length} files into one PDF.` };
+      });
+    },
+
+    async convert(interaction) {
+      const shared = interaction.options.getString('file');
+      const attachment = interaction.options.getAttachment('attach');
+      if (Boolean(shared) === Boolean(attachment)) {
+        return interaction.reply({ content: 'Pick one file: a shared one with `file:`, or attach one with `attach:`.', flags: EPHEMERAL });
+      }
+      const to = interaction.options.getString('to');
+      return runTool(interaction, [shared ? { shared } : { attachment }], async ([input]) => {
+        const { bytes, ext } = await convertFile(input, to);
+        const pages = ext === 'zip';
+        return {
+          bytes,
+          ext,
+          name: pages ? `${baseName(input.name)}-pages.zip` : `${baseName(input.name)}.${ext}`,
+          note: pages ? `Converted every page to ${to.toUpperCase()}. They're in a zip file.` : `Converted to ${to.toUpperCase()}.`,
+        };
+      });
+    },
+
     async help(interaction) {
       const embed = new EmbedBuilder().setColor(COLOR).setTitle('StudyMax: share big files with your class').setDescription([
         '`/upload` gives you a private link. Upload your file there and a download card appears in the channel.',
@@ -315,6 +489,8 @@ export function createHandlers({ store, storage, limits, publicUrl, ai = { enabl
         '`/files` finds files by name, folder or uploader.',
         '`/delete` removes a file you shared. Files stay until you delete them.',
         '`/report` flags a file that breaks the rules.',
+        '`/merge` joins PDFs, pictures or Word files into one PDF.',
+        '`/convert` turns Word, PowerPoint or pictures into PDF, or a PDF into pictures.',
         '',
         '**Study tools** (PDF and text files):',
         '`/summarize` gives you the key points of a file.',
@@ -333,7 +509,7 @@ export function createHandlers({ store, storage, limits, publicUrl, ai = { enabl
     let choices = [];
     if (focused.name === 'folder' || (interaction.commandName === 'folder' && focused.name === 'name')) {
       choices = store.searchFolders(interaction.guildId, focused.value).map((f) => ({ name: f.name, value: f.name }));
-    } else if (focused.name === 'file') {
+    } else if (/^file\d?$/.test(focused.name)) {
       choices = store.searchFiles(interaction.guildId, focused.value)
         .map((f) => ({ name: truncate(`${f.name} (${f.id})`, 100), value: f.id }));
     }
@@ -344,6 +520,24 @@ export function createHandlers({ store, storage, limits, publicUrl, ai = { enabl
   Object.assign(handlers, study.handlers);
 
   return { handlers, autocomplete, onButton: study.onButton };
+}
+
+async function downloadAttachment(attachment) {
+  const res = await fetch(attachment.url);
+  if (!res.ok) throw new ToolError(`I couldn't download **${escape(attachment.name)}** from Discord. Please try again.`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+function baseName(name) {
+  return name.replace(/\.[^.]+$/, '') || 'file';
+}
+
+function withExtension(name, ext) {
+  return name.toLowerCase().endsWith(`.${ext}`) ? name : `${name}.${ext}`;
+}
+
+function ordinal(n) {
+  return ['First', 'Second', 'Third', 'Fourth', 'Fifth'][n - 1] ?? `File ${n}:`;
 }
 
 function truncate(text, max) {
