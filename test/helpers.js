@@ -8,8 +8,8 @@ export function fakeStorage() {
   return {
     objects,
     contents,
-    async uploadUrl(key) { return `https://fake-r2.test/${key}?signed=1`; },
-    async downloadUrl(key, name) { return `https://fake-r2.test/${key}?download=${encodeURIComponent(name)}`; },
+    async uploadUrl(key) { return `https://fake-storage.test/${key}?signed=1`; },
+    async downloadUrl(key, name) { return `https://fake-storage.test/${key}?download=${encodeURIComponent(name)}`; },
     async stat(key) { return objects.has(key) ? { size: objects.get(key), contentType: null } : null; },
     async getBytes(key) { return contents.get(key)?.bytes; },
     async putBytes(key, bytes, contentType) { objects.set(key, bytes.length); contents.set(key, { bytes, contentType }); },

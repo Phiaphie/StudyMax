@@ -95,7 +95,7 @@ function make() {
   h.share = async (id, name, bytes, folderId = null) => {
     await ctx.storage.putBytes(`files/g1/${id}`, bytes, 'application/pdf');
     ctx.store.addFile({ id, guildId: 'g1', channelId: 'c1', uploaderId: 'u1', folderId, name, size: bytes.length,
-      storageKey: `files/g1/${id}`, createdAt: Date.now(), expiresAt: Date.now() + 1e7 });
+      storageKey: `files/g1/${id}`, createdAt: Date.now() });
   };
   return h;
 }
