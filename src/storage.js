@@ -45,6 +45,16 @@ export function createStorage({ endpoint, region, accessKeyId, secretAccessKey, 
       }
     },
 
+    // Used by /merge and /convert, which work on the file's contents inside the bot.
+    async getBytes(key) {
+      const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      return Buffer.from(await res.Body.transformToByteArray());
+    },
+
+    async putBytes(key, bytes, contentType) {
+      await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: contentType }));
+    },
+
     async remove(key) {
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
