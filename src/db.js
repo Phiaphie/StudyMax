@@ -59,6 +59,35 @@ CREATE TABLE IF NOT EXISTS reports (
   reason      TEXT NOT NULL,
   created_at  INTEGER NOT NULL
 );
+
+-- Study tools: one row per AI request, so we can limit how many each person makes a day.
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    TEXT NOT NULL,
+  guild_id   TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_time ON ai_usage (created_at);
+
+-- Saved AI results, so asking again for the same file doesn't use up the free AI allowance.
+CREATE TABLE IF NOT EXISTS ai_results (
+  file_id    TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  result     TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, kind)
+);
+
+-- Quizzes in progress (so the answer buttons keep working after a restart).
+CREATE TABLE IF NOT EXISTS quizzes (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  file_name  TEXT NOT NULL,
+  questions  TEXT NOT NULL,
+  position   INTEGER NOT NULL DEFAULT 0,
+  score      INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export function openDatabase(path) {
@@ -183,6 +212,44 @@ function createStore(db) {
     },
     expiredFiles(now, limit = 100) {
       return q('SELECT * FROM files WHERE expires_at <= ? LIMIT ?').all(now, limit);
+    },
+
+    // ----- study tools -----
+    addAIUsage(userId, guildId, at = Date.now()) {
+      q('INSERT INTO ai_usage (user_id, guild_id, created_at) VALUES (?, ?, ?)').run(userId, guildId, at);
+    },
+    countAIUsage(since, userId = null) {
+      return userId
+        ? q('SELECT COUNT(*) AS n FROM ai_usage WHERE created_at >= ? AND user_id = ?').get(since, userId).n
+        : q('SELECT COUNT(*) AS n FROM ai_usage WHERE created_at >= ?').get(since).n;
+    },
+    getAIResult(fileId, kind) {
+      return q('SELECT result FROM ai_results WHERE file_id = ? AND kind = ?').get(fileId, kind)?.result ?? null;
+    },
+    saveAIResult(fileId, kind, result) {
+      q(`INSERT INTO ai_results (file_id, kind, result, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (file_id, kind) DO UPDATE SET result = excluded.result, created_at = excluded.created_at`)
+        .run(fileId, kind, result, Date.now());
+    },
+    createQuiz(quiz) {
+      q('INSERT INTO quizzes (id, user_id, file_name, questions, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(quiz.id, quiz.userId, quiz.fileName, JSON.stringify(quiz.questions), Date.now());
+    },
+    getQuiz(id) {
+      const row = q('SELECT * FROM quizzes WHERE id = ?').get(id);
+      return row ? { ...row, questions: JSON.parse(row.questions) } : null;
+    },
+    // Records an answer only if it's for the current question, so double clicks count once.
+    answerQuiz(id, position, correct) {
+      const info = q('UPDATE quizzes SET position = position + 1, score = score + ? WHERE id = ? AND position = ?')
+        .run(correct ? 1 : 0, id, position);
+      return info.changes === 1;
+    },
+    // Old usage rows, quizzes, and saved results for files that no longer exist.
+    cleanupStudyData(before) {
+      q('DELETE FROM ai_usage WHERE created_at < ?').run(before);
+      q('DELETE FROM quizzes WHERE created_at < ?').run(before);
+      q('DELETE FROM ai_results WHERE file_id NOT IN (SELECT id FROM files)').run();
     },
 
     // ----- reports -----
