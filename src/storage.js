@@ -1,16 +1,18 @@
-// Talks to Cloudflare R2, where the files actually live.
-// R2 speaks the same language as Amazon S3, so we use Amazon's S3 library.
+// Talks to the storage bucket where the files actually live (Backblaze B2 by default).
+// B2 speaks the same language as Amazon S3, so we use Amazon's S3 library. Any other
+// S3-compatible storage works too: just change the S3_ settings in .env.
 import {
   S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-export function createR2Storage({ accountId, accessKeyId, secretAccessKey, bucket }) {
+export function createStorage({ endpoint, region, accessKeyId, secretAccessKey, bucket }) {
   const client = new S3Client({
-    region: 'auto',
-    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    region,
+    endpoint,
     credentials: { accessKeyId, secretAccessKey },
-    // R2 doesn't accept the extra checksum headers newer S3 libraries add to upload links.
+    // B2 (and some other S3-compatible services) don't accept the extra checksum headers
+    // newer S3 libraries add to upload links, so only send them when they're required.
     requestChecksumCalculation: 'WHEN_REQUIRED',
     responseChecksumValidation: 'WHEN_REQUIRED',
   });

@@ -45,7 +45,7 @@ const QUESTIONS = Array.from({ length: 15 }, (_, n) => ({
 // Pretends to be Gemini, and serves the "uploaded" files from storage.
 function fakeFetch({ files, aiCalls, aiStatus = 200 }) {
   return async (url, init) => {
-    if (String(url).startsWith('https://fake-r2.test/')) {
+    if (String(url).startsWith('https://fake-storage.test/')) {
       const key = decodeURIComponent(new URL(url).pathname.slice(1));
       return new Response(files.get(key));
     }
@@ -90,7 +90,7 @@ function make({ aiStatus, env = {} } = {}) {
     files.set(`k/${id}`, bytes);
     ctx.store.addFile({
       id, guildId: 'g1', channelId: 'c1', uploaderId: 'u1', name, size: bytes.length,
-      storageKey: `k/${id}`, createdAt: Date.now(), expiresAt: Date.now() + 1e9,
+      storageKey: `k/${id}`, createdAt: Date.now(),
     });
   }
   return { ...ctx, ...h, files, aiCalls, addFile };
