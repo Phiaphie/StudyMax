@@ -2,9 +2,11 @@
 
 A Discord bot that lets students share files that are too big for Discord (lecture recordings, zipped projects, design files) and keeps them organized by class.
 
-**How it works:** someone types `/upload` and gets a private link. They pick a file on that page, it goes straight to cloud storage (Cloudflare R2), and the bot posts a download card in the channel. Files can be put in class folders like "BIO 101" and found again later with `/files`.
+**How it works:** someone types `/upload` and gets a private link. They pick a file on that page, it goes straight to cloud storage (Backblaze B2), and the bot posts a download card in the channel. Files can be put in class folders like "BIO 101" and found again later with `/files`.
 
 The file never passes through Discord or the bot itself, so Discord's upload limit doesn't apply.
+
+**Files are kept until someone deletes them.** Nothing expires on its own. The person who shared a file can remove it with `/delete`, and server admins can remove any file.
 
 ## Commands
 
@@ -18,7 +20,9 @@ The file never passes through Discord or the bot itself, so Discord's upload lim
 | `/settings` | Admins only: who can upload, where reports go, storage used. |
 | `/help` | Short guide for students. |
 
-Free-plan limits (you can change them in `.env`): 100 MB per file, files deleted after 7 days, 2 GB per server, 10 upload links per person per hour. Risky file types such as `.exe` are blocked.
+Free-plan limits (you can change them in `.env`): 100 MB per file, 2 GB per server, 9 GB in total across all servers, 10 upload links per person per hour. Risky file types such as `.exe` are blocked.
+
+When storage is full, StudyMax refuses new uploads and tells people to free up space with `/delete`. It never deletes anyone's files to make room.
 
 ---
 
@@ -28,7 +32,7 @@ You need:
 
 - A computer with **Node.js 22.13 or newer**. Download the "LTS" version from [nodejs.org](https://nodejs.org). Check it with `node --version` in a terminal.
 - A **Discord** account and a test server where you're an admin. (Make one with the **+** button in Discord.)
-- A **Cloudflare** account (free). R2 asks for a card on file, but the free tier covers 10 GB of storage each month and downloads are always free.
+- A **Backblaze** account (free, **no credit card needed**). The free tier gives you 10 GB of storage. With no card on file, Backblaze has no way to charge you: if a free limit is reached, it blocks the action instead of billing you.
 
 ### Step 1: Get the code
 
@@ -60,31 +64,46 @@ cp .env.example .env
    - Click **Save Changes**, copy the **Install Link**, open it in your browser and add the bot to your test server.
 5. Optional but handy: get your test server's ID so commands show up instantly while you develop. In Discord, go to **User Settings → Advanced** and turn on **Developer Mode**. Then right-click your server's icon → **Copy Server ID**, and paste it into `.env` as `DISCORD_DEV_GUILD_ID`.
 
-### Step 3: Create the storage bucket (Cloudflare R2)
+### Step 3: Create the storage bucket (Backblaze B2)
 
-1. Log in to the [Cloudflare dashboard](https://dash.cloudflare.com) and open **R2 Object Storage** in the sidebar. Turn on R2 if asked.
-2. Click **Create bucket**, name it `studymax-files`, and keep the default settings. Put the name in `.env` as `R2_BUCKET`.
-3. Copy your **Account ID** (shown on the R2 overview page) into `.env` as `R2_ACCOUNT_ID`.
-4. Make an API key: on the R2 overview page click **Manage API tokens** (or **API → Manage API tokens**) → **Create API token** (an "Account API token" is fine).
-   - Permission: **Object Read & Write**.
-   - Specify bucket: choose `studymax-files` only.
-   - Create it, then copy the **Access Key ID** and **Secret Access Key** into `.env` as `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. The secret is only shown once.
-5. Allow browsers to upload to the bucket. Open the bucket → **Settings** → **CORS Policy** → **Add CORS policy**, and paste:
+**3a. Sign up**
 
-   ```json
-   [
-     {
-       "AllowedOrigins": ["http://localhost:3000"],
-       "AllowedMethods": ["PUT"],
-       "AllowedHeaders": ["Content-Type"],
-       "MaxAgeSeconds": 3600
-     }
-   ]
+1. Go to [backblaze.com](https://www.backblaze.com) and sign up for **B2 Cloud Storage** (not "Computer Backup"). You only need an email and a password. Don't add a payment method.
+2. Verify your email if asked.
+
+**3b. Make a bucket** (a bucket is like one big folder in the cloud)
+
+1. In the left menu, under **B2 Cloud Storage**, click **Buckets**, then **Create a Bucket**.
+2. **Bucket Unique Name:** bucket names are shared by everyone on Backblaze, so pick something like `studymax-files-yourname`. Put it in `.env` as `S3_BUCKET`.
+3. **Files in Bucket are:** choose **Private**. (StudyMax makes its own short-lived download links, so nobody can open files without one.)
+4. Leave the other options as they are and click **Create a Bucket**.
+5. Your new bucket shows an **Endpoint** like `s3.us-west-004.backblazeb2.com`. Copy it into `.env` as `S3_ENDPOINT`.
+
+**3c. Make a key for StudyMax** (this is the "password" the bot uses)
+
+1. In the left menu, click **Application Keys**, then **Add a New Application Key**.
+2. **Name of Key:** `studymax`.
+3. **Allow access to Bucket(s):** choose your bucket only.
+4. **Type of Access:** **Read and Write**.
+5. Leave the rest empty and click **Create New Key**.
+6. Copy **keyID** into `.env` as `S3_ACCESS_KEY_ID`, and **applicationKey** as `S3_SECRET_ACCESS_KEY`. ⚠️ The applicationKey is shown **only once**. If you lose it, delete the key and make a new one.
+
+**3d. Let browsers upload to the bucket** (one time only)
+
+Backblaze blocks uploads from web pages unless the bucket allows them (this is called a CORS rule), and its website can't set an upload rule. StudyMax has a small script that does it for you.
+
+1. On the **Application Keys** page, click **Generate New Master Application Key** and confirm. Keep that page open: it shows a **keyID** and an **applicationKey**.
+2. In your terminal, inside the StudyMax folder, run:
+
+   ```bash
+   npm run setup-storage
    ```
 
-   When you put the bot online later (Step 6), add your public address to `AllowedOrigins` too, for example `"https://studymax.up.railway.app"`. If uploads fail with "The upload was blocked", this setting is almost always why.
+3. Paste the master **keyID** and **applicationKey** when it asks. You should see `✅ Done!`.
 
-Keep the bucket **private** (don't turn on public access). StudyMax makes short-lived download links itself.
+The master key is only used for that one request and isn't saved anywhere. Don't put it in `.env`. If uploads ever fail with "The upload was blocked", run `npm run setup-storage` again.
+
+**Avoiding surprises:** as long as you never add a payment method, Backblaze can't bill you. If you want an extra safety net anyway, open **Caps & Alerts** in the left menu, where you can set daily spending caps to **$0** and turn on email alerts. StudyMax also stops accepting uploads at 9 GB (`TOTAL_STORAGE_MB` in `.env`), so it stays under the 10 GB free storage.
 
 ### Step 4: Run it on your computer
 
@@ -109,7 +128,7 @@ In your test server:
 1. `/folder create name:BIO 101`
 2. `/upload folder:BIO 101`, then open the link the bot gives you and upload a file.
 3. A download card appears in the channel. Click the link to download.
-4. `/files` lists it; `/delete` removes it.
+4. `/files` lists it; `/delete` removes it. Files stay until someone deletes them.
 
 While `PUBLIC_URL` is `http://localhost:3000`, the links only work on **your** computer, and they appear as plain text instead of buttons (Discord only allows buttons for `https` links). That's expected. To let friends test, see the next step.
 
@@ -123,15 +142,14 @@ Other people need to reach your upload page over the internet, at an `https` add
 cloudflared tunnel --url http://localhost:3000
 ```
 
-It prints an address like `https://something-random.trycloudflare.com`. Put that in `.env` as `PUBLIC_URL`, add it to the R2 CORS `AllowedOrigins`, and restart with `npm start`. The address changes every time you run the tunnel, and it only works while your computer is on.
+It prints an address like `https://something-random.trycloudflare.com`. Put that in `.env` as `PUBLIC_URL` and restart with `npm start`. (No storage change is needed: the upload rule from Step 3d works for any address.) The address changes every time you run the tunnel, and it only works while your computer is on.
 
 **Always online (about $5 a month):** host it on [Railway](https://railway.com) (or Fly.io, or a small VPS):
 
 1. Create a project from your GitHub repo.
 2. In **Variables**, add every line from your `.env` (Railway doesn't read the file). Set `PUBLIC_URL` to the address Railway gives you under **Settings → Networking → Generate Domain**.
 3. Add a **Volume** mounted at `/app/data` and set `DATABASE_PATH=/app/data/studymax.db`, so your folders and file list survive restarts.
-4. Add that address to the R2 CORS `AllowedOrigins`.
-5. Run `npm run register` once more from your computer without `DISCORD_DEV_GUILD_ID` set, so the commands work in every server (they can take a few minutes to appear).
+4. Run `npm run register` once more from your computer without `DISCORD_DEV_GUILD_ID` set, so the commands work in every server (they can take a few minutes to appear).
 
 ---
 
@@ -142,13 +160,15 @@ It prints an address like `https://something-random.trycloudflare.com`. Put that
 | `DISCORD_TOKEN` | Bot token from the Bot tab | required |
 | `DISCORD_CLIENT_ID` | Application ID | required |
 | `DISCORD_DEV_GUILD_ID` | Your test server's ID, for instant command updates | empty |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | From Cloudflare R2 | required |
-| `R2_BUCKET` | Bucket name | `studymax-files` |
+| `S3_ENDPOINT` | Your bucket's Endpoint, from the Backblaze Buckets page | required |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | keyID and applicationKey of the StudyMax key | required |
+| `S3_BUCKET` | Bucket name | required |
+| `S3_REGION` | Only for non-Backblaze storage; worked out automatically for B2 | from endpoint |
 | `PUBLIC_URL` | Address people use to reach the upload page | `http://localhost:3000` |
 | `PORT` | Port for the upload page | `3000` |
 | `MAX_FILE_MB` | Biggest file allowed | `100` |
 | `SERVER_QUOTA_MB` | Total storage per Discord server | `2048` |
-| `FILE_RETENTION_DAYS` | Days before files are deleted | `7` |
+| `TOTAL_STORAGE_MB` | Total storage for all servers together; uploads stop when it's full | `9000` |
 | `UPLOADS_PER_USER_PER_HOUR` | Upload links per person per hour | `10` |
 | `BLOCKED_EXTENSIONS` | File types that are refused | `exe,scr,bat,…` |
 | `DATABASE_PATH` | Where the database file is saved | `./data/studymax.db` |
@@ -162,10 +182,11 @@ src/
   bot.js                connects to Discord, routes slash commands
   commands.js           every slash command and the download card
   server.js             the upload page API and download links
-  storage.js            talks to Cloudflare R2
+  storage.js            talks to the storage bucket (Backblaze B2, or any S3-compatible storage)
   db.js                 the database (SQLite, built into Node)
-  cleanup.js            hourly job that deletes expired files
+  cleanup.js            hourly job that clears unused upload links (never shared files)
   register-commands.js  `npm run register`
+  setup-storage.js      `npm run setup-storage`: lets browsers upload to your B2 bucket
 public/upload.html      the upload page people see
 test/                   automated tests (`npm test`)
 ```
@@ -178,7 +199,7 @@ These are in the plan but not built yet:
 
 - **Terms of Service and Privacy Policy.** Discord expects them for public bots; add the links in the Developer Portal under General Information.
 - **Malware scanning** (for example ClamAV). Right now only risky file types are blocked, and a zipped `.exe` would still get through.
-- **Paid plans** (Stripe or Ko-fi) for bigger files and longer storage.
+- **Paid plans** (Stripe or Ko-fi) for bigger files and more storage.
 - A takedown form on a website, in addition to `/report`.
 
 Tip: set a reports channel in each server with `/settings reports-channel` so moderators see `/report` messages.
@@ -189,4 +210,4 @@ Tip: set a reports channel in each server with `/settings reports-channel` so mo
 npm test
 ```
 
-The tests use a fake storage bucket, so they don't need Discord or R2 accounts.
+The tests use a fake storage bucket, so they don't need Discord or Backblaze accounts.

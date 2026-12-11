@@ -70,7 +70,7 @@ test('only the uploader or an admin can delete a file', async () => {
   const h = make();
   h.storage.objects.set('k1', 10);
   h.store.addFile({ id: 'abc12345', guildId: 'g1', channelId: 'c1', uploaderId: 'u1', name: 'notes.pdf',
-    size: 10, storageKey: 'k1', createdAt: Date.now(), expiresAt: Date.now() + 1e6 });
+    size: 10, storageKey: 'k1', createdAt: Date.now() });
 
   const other = fakeInteraction({ command: 'delete', userId: 'u2', options: { file: 'abc12345' } });
   await h.handlers.delete(other);
@@ -97,10 +97,42 @@ test('/folder create and list', async () => {
 
 test('download card uses a button for https and plain text for localhost', () => {
   const file = { id: 'abc12345', name: 'Lecture.mp4', size: 300 * 1024 * 1024, folder_name: 'BIO 101',
-    uploader_id: 'u1', expires_at: Date.now() + 1e6 };
+    uploader_id: 'u1', created_at: Date.now() };
   const live = downloadCard(file, 'https://studymax.example');
   assert.equal(live.components[0].components[0].data.url, 'https://studymax.example/f/abc12345');
   const local = downloadCard(file, 'http://localhost:3000');
   assert.equal(local.components, undefined);
   assert.match(local.embeds[0].data.description, /localhost:3000\/f\/abc12345/);
+});
+
+test('/delete keeps the file if storage is unreachable', async () => {
+  const h = make();
+  h.store.addFile({ id: 'zzz22222', guildId: 'g1', channelId: 'c1', uploaderId: 'u1', name: 'a.pdf',
+    size: 10, storageKey: 'k9', createdAt: Date.now() });
+  h.storage.remove = async () => { throw new Error('offline'); };
+  const i = fakeInteraction({ command: 'delete', options: { file: 'zzz22222' } });
+  const original = console.error;
+  console.error = () => {};
+  try { await h.handlers.delete(i); } finally { console.error = original; }
+  assert.match(i.replies[0].content, /couldn't reach/);
+  assert.ok(h.store.getFile('zzz22222'));
+});
+
+test('/upload explains when the whole storage is full', async () => {
+  const h = make();
+  h.limits.totalStorageBytes = 50;
+  h.store.addFile({ id: 'big11111', guildId: 'g2', channelId: 'c1', uploaderId: 'u9', name: 'big.zip',
+    size: 50, storageKey: 'kb', createdAt: Date.now() });
+  const i = fakeInteraction({ command: 'upload' });
+  await h.handlers.upload(i);
+  assert.match(i.replies[0].content, /storage is full/);
+  assert.match(i.replies[0].content, /\/delete/);
+});
+
+test('upload message says files stay until deleted', async () => {
+  const h = make();
+  const i = fakeInteraction({ command: 'upload' });
+  await h.handlers.upload(i);
+  assert.match(i.replies[0].content, /stays until you delete it/);
+  assert.doesNotMatch(i.replies[0].content, /days/);
 });

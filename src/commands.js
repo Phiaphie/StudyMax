@@ -3,7 +3,9 @@ import {
   SlashCommandBuilder, PermissionFlagsBits, InteractionContextType, MessageFlags, ChannelType,
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
 } from 'discord.js';
-import { newToken, formatBytes, discordTimestamp } from './util.js';
+import {
+  newToken, formatBytes, discordTimestamp, storageFullMessage, serverFullMessage,
+} from './util.js';
 
 const EPHEMERAL = MessageFlags.Ephemeral; // only the person who ran the command sees the reply
 const COLOR = 0x5865f2;
@@ -71,7 +73,7 @@ export function downloadCard(file, publicUrl) {
       { name: 'Size', value: formatBytes(file.size), inline: true },
       { name: 'Folder', value: file.folder_name ?? 'None', inline: true },
       { name: 'Shared by', value: `<@${file.uploader_id}>`, inline: true },
-      { name: 'Expires', value: discordTimestamp(file.expires_at), inline: true },
+      { name: 'Shared', value: discordTimestamp(file.created_at), inline: true },
       { name: 'File ID', value: `\`${file.id}\``, inline: true },
     )
     .setFooter({ text: 'Shared with StudyMax · /report if this file breaks the rules' });
@@ -130,9 +132,12 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
         }
       }
 
+      if (store.totalUsage().bytes >= limits.totalStorageBytes) {
+        return interaction.reply({ content: storageFullMessage(), flags: EPHEMERAL });
+      }
       const usage = store.guildUsage(interaction.guildId);
       if (usage.bytes >= limits.serverQuotaBytes) {
-        return interaction.reply({ content: `This server is out of space (${formatBytes(usage.bytes)} used). Old files are removed automatically after ${limits.retentionDays} days.`, flags: EPHEMERAL });
+        return interaction.reply({ content: serverFullMessage(usage.bytes, limits), flags: EPHEMERAL });
       }
 
       const now = Date.now();
@@ -152,7 +157,7 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
         `**Your upload link** (works once, for ${limits.uploadLinkMinutes} minutes):`,
         link,
         '',
-        `Max ${formatBytes(limits.maxFileBytes)} per file. Files are deleted after ${limits.retentionDays} days.`,
+        `Max ${formatBytes(limits.maxFileBytes)} per file. Your file stays until you delete it with \`/delete\`.`,
       ];
       if (folder) lines.push(`It will be filed under **${escape(folder.name)}**.`);
       lines.push("Don't share this link: anything uploaded with it is posted as you.");
@@ -225,7 +230,7 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
       const lines = files.map((f) => {
         const link = `${publicUrl}/f/${f.id}`;
         const name = link.startsWith('https://') ? `[${escape(truncate(f.name, 80))}](${link})` : `**${escape(truncate(f.name, 80))}** ${link}`;
-        return `${name}\n-# ${formatBytes(f.size)} · ${f.folder_name ? escape(f.folder_name) + ' · ' : ''}<@${f.uploader_id}> · expires ${discordTimestamp(f.expires_at)} · \`${f.id}\``;
+        return `${name}\n-# ${formatBytes(f.size)} · ${f.folder_name ? escape(f.folder_name) + ' · ' : ''}<@${f.uploader_id}> · ${discordTimestamp(f.created_at)} · \`${f.id}\``;
       });
       const embed = new EmbedBuilder().setColor(COLOR)
         .setTitle(files.length === 15 ? 'Latest 15 matching files' : `${files.length} file${files.length === 1 ? '' : 's'}`)
@@ -239,7 +244,12 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
       if (file.uploader_id !== interaction.user.id && !isAdmin(interaction)) {
         return interaction.reply({ content: 'You can only delete files you shared. Server admins can delete any file.', flags: EPHEMERAL });
       }
-      await storage.remove(file.storage_key);
+      try {
+        await storage.remove(file.storage_key);
+      } catch (err) {
+        console.error(`Could not delete ${file.storage_key} from storage:`, err);
+        return interaction.reply({ content: "I couldn't reach the file storage to delete that file. Nothing was removed; please try again in a minute.", flags: EPHEMERAL });
+      }
       store.deleteFile(file.id);
       return interaction.reply({ content: `🗑️ Deleted **${escape(file.name)}**. Its download link no longer works.`, flags: EPHEMERAL });
     },
@@ -291,7 +301,7 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
         { name: 'Who can upload', value: settings.uploader_role_id ? `<@&${settings.uploader_role_id}> and admins` : 'Everyone' },
         { name: 'Reports channel', value: settings.report_channel_id ? `<#${settings.report_channel_id}>` : 'Not set (use `/settings reports-channel`)' },
         { name: 'Storage used', value: `${formatBytes(usage.bytes)} of ${formatBytes(limits.serverQuotaBytes)} (${usage.files} files)` },
-        { name: 'Limits', value: `${formatBytes(limits.maxFileBytes)} per file · files kept ${limits.retentionDays} days` },
+        { name: 'Limits', value: `${formatBytes(limits.maxFileBytes)} per file · files are kept until someone deletes them` },
       );
       return interaction.reply({ embeds: [embed], flags: EPHEMERAL });
     },
@@ -302,10 +312,10 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
         '`/upload folder:BIO 101` files it under a class.',
         '`/folder create` · `/folder list` organize files by class or project.',
         '`/files` finds files by name, folder or uploader.',
-        '`/delete` removes a file you shared.',
+        '`/delete` removes a file you shared. Files stay until you delete them.',
         '`/report` flags a file that breaks the rules.',
         '',
-        `Free plan: up to ${formatBytes(limits.maxFileBytes)} per file, kept for ${limits.retentionDays} days.`,
+        `Free plan: up to ${formatBytes(limits.maxFileBytes)} per file. Please delete files you no longer need so there's room for everyone.`,
       ].join('\n'));
       return interaction.reply({ embeds: [embed], flags: EPHEMERAL });
     },

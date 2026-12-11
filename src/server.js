@@ -2,10 +2,10 @@
 //
 // How an upload works:
 //   1. /upload in Discord makes a one-time link: PUBLIC_URL/u/<token>
-//   2. The page asks us for a signed R2 link   (POST /api/sessions/<token>/start)
-//   3. The browser sends the file straight to R2 (the file never passes through the bot)
+//   2. The page asks us for a signed storage link (POST /api/sessions/<token>/start)
+//   3. The browser sends the file straight to storage (the file never passes through the bot)
 //   4. The page tells us it's done             (POST /api/sessions/<token>/complete)
-//   5. We check the file in R2, save it, and the bot posts a download card in Discord.
+//   5. We check the file in storage, save it, and the bot posts a download card in Discord.
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -61,8 +61,7 @@ export function createServer({ store, storage, limits, onUploaded = async () => 
         ? req.body.type
         : 'application/octet-stream';
 
-      const used = store.guildUsage(session.guild_id).bytes;
-      const error = checkUpload({ name, size }, limits, used);
+      const error = checkUpload({ name, size }, limits, usageFor(store, session.guild_id));
       if (error) return res.status(400).json({ error });
 
       // If the page is retrying, throw away the half-finished earlier attempt.
@@ -87,8 +86,7 @@ export function createServer({ store, storage, limits, onUploaded = async () => 
       const stat = await storage.stat(session.pending_key);
       if (!stat) return res.status(400).json({ error: "The file didn't arrive. Please try again." });
 
-      const used = store.guildUsage(session.guild_id).bytes;
-      const error = checkUpload({ name: session.pending_name, size: stat.size }, limits, used);
+      const error = checkUpload({ name: session.pending_name, size: stat.size }, limits, usageFor(store, session.guild_id));
       if (error) {
         await storage.remove(session.pending_key).catch(() => {});
         return res.status(400).json({ error });
@@ -110,7 +108,6 @@ export function createServer({ store, storage, limits, onUploaded = async () => 
         contentType: session.pending_type,
         storageKey: session.pending_key,
         createdAt: now,
-        expiresAt: now + limits.retentionDays * 24 * 60 * 60 * 1000,
       };
       store.addFile(file);
 
@@ -127,13 +124,13 @@ export function createServer({ store, storage, limits, onUploaded = async () => 
     }
   });
 
-  // Download links in Discord point here. We send people on to a fresh, short-lived R2 link,
-  // so the Discord link keeps working until the file expires.
+  // Download links in Discord point here. We send people on to a fresh, short-lived storage link,
+  // so the Discord link keeps working until someone deletes the file.
   app.get('/f/:id', async (req, res, next) => {
     try {
       const file = store.getFile(req.params.id);
-      if (!file || file.expires_at <= Date.now()) {
-        return res.status(404).type('text').send('This file was deleted or has expired.');
+      if (!file) {
+        return res.status(404).type('text').send('This file was deleted.');
       }
       res.set('Cache-Control', 'no-store');
       res.redirect(302, await storage.downloadUrl(file.storage_key, file.name));
@@ -148,6 +145,10 @@ export function createServer({ store, storage, limits, onUploaded = async () => 
   });
 
   return app;
+}
+
+function usageFor(store, guildId) {
+  return { serverBytes: store.guildUsage(guildId).bytes, totalBytes: store.totalUsage().bytes };
 }
 
 function sessionProblem(session, { allowExpiredWithPending = false } = {}) {

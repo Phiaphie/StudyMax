@@ -1,14 +1,15 @@
-// Starts everything: the database, the upload website, the Discord bot and the cleanup job.
+// Starts everything: the database, the upload website, the Discord bot and the cleanup job
+// (which only clears out unused upload links; shared files are kept until someone deletes them).
 import { loadConfig } from './config.js';
 import { openDatabase } from './db.js';
-import { createR2Storage } from './storage.js';
+import { createStorage } from './storage.js';
 import { createServer } from './server.js';
 import { createBot } from './bot.js';
 import { startCleanupTimer } from './cleanup.js';
 
 const config = loadConfig();
 const store = openDatabase(config.databasePath);
-const storage = createR2Storage(config.r2);
+const storage = createStorage(config.storage);
 const { client, postDownloadCard } = createBot({ store, storage, limits: config.limits, publicUrl: config.publicUrl });
 
 const app = createServer({ store, storage, limits: config.limits, onUploaded: postDownloadCard });
