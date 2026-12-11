@@ -16,7 +16,25 @@ The file never passes through Discord or the bot itself, so Discord's upload lim
 | `/delete` | Delete a file you shared. Admins can delete any file. |
 | `/report` | Flag a file that breaks the rules. Goes to the reports channel. |
 | `/settings` | Admins only: who can upload, where reports go, storage used. |
+| `/merge` | Join 2 to 8 files into one PDF. PDFs, pictures and Word/PowerPoint files can be mixed. |
+| `/convert` | Turn a file into a PDF, or into pictures (PNG, JPG or WebP). |
 | `/help` | Short guide for students. |
+
+### Merging and converting files
+
+`/merge` and `/convert` work on files already shared in the server (pick them from the list as you type) or files you attach straight from your device. The result is saved as a new file and gets a normal download card in the channel, in the same folder as the first file (or the one you pick with `folder:`).
+
+| From | To | Notes |
+| --- | --- | --- |
+| PDF + PDF (+ more) | one PDF | `/merge file1:… file2:…`, in the order you pick them |
+| Pictures (JPG, PNG, WebP, GIF…) | PDF | one picture per page. `/merge` several photos to make one PDF |
+| Word, PowerPoint, Excel (`.docx`, `.pptx`, `.xlsx` and older `.doc`/`.ppt`/`.xls`, plus `.odt`, `.rtf`, `.txt`) | PDF | needs LibreOffice, see Step 1 |
+| PDF | PNG, JPG or WebP | one picture per page. More than one page comes as a `.zip` |
+| Pictures | PNG, JPG or WebP | |
+
+Not supported: PDF back to Word (free tools do this badly), password-protected files, and iPhone `.heic` photos (set the camera to "Most Compatible" to get JPGs). Up to 50 MB of files at a time and 50 pages when turning a PDF into pictures.
+
+Everything runs on your own computer or server with free, open-source tools, so there's nothing to pay for and files aren't sent to any other website.
 
 Free-plan limits (you can change them in `.env`): 100 MB per file, files deleted after 7 days, 2 GB per server, 10 upload links per person per hour. Risky file types such as `.exe` are blocked.
 
@@ -37,6 +55,8 @@ git clone https://github.com/Phiaphie/StudyMax.git
 cd StudyMax
 npm install
 ```
+
+**Optional, for Word/PowerPoint to PDF:** install [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) (free). That's all; StudyMax finds it by itself. Without it, everything else still works and `/convert` just says Word files aren't available. (On a Mac or Windows, if StudyMax doesn't find it, add `LIBREOFFICE_PATH=` to `.env` with the full path to `soffice`, for example `LIBREOFFICE_PATH=/Applications/LibreOffice.app/Contents/MacOS/soffice`.)
 
 Then make your settings file by copying the example:
 
@@ -110,6 +130,7 @@ In your test server:
 2. `/upload folder:BIO 101`, then open the link the bot gives you and upload a file.
 3. A download card appears in the channel. Click the link to download.
 4. `/files` lists it; `/delete` removes it.
+5. Share two PDFs, then try `/merge file1:… file2:…`, or `/convert to:PNG` and attach a PDF.
 
 While `PUBLIC_URL` is `http://localhost:3000`, the links only work on **your** computer, and they appear as plain text instead of buttons (Discord only allows buttons for `https` links). That's expected. To let friends test, see the next step.
 
@@ -129,9 +150,10 @@ It prints an address like `https://something-random.trycloudflare.com`. Put that
 
 1. Create a project from your GitHub repo.
 2. In **Variables**, add every line from your `.env` (Railway doesn't read the file). Set `PUBLIC_URL` to the address Railway gives you under **Settings → Networking → Generate Domain**.
-3. Add a **Volume** mounted at `/app/data` and set `DATABASE_PATH=/app/data/studymax.db`, so your folders and file list survive restarts.
-4. Add that address to the R2 CORS `AllowedOrigins`.
-5. Run `npm run register` once more from your computer without `DISCORD_DEV_GUILD_ID` set, so the commands work in every server (they can take a few minutes to appear).
+3. For Word/PowerPoint conversions, also add a variable `RAILPACK_DEPLOY_APT_PACKAGES` with the value `libreoffice-nogui`, so Railway installs LibreOffice. (Skip this if you don't need them; it makes the bot take longer to start up.)
+4. Add a **Volume** mounted at `/app/data` and set `DATABASE_PATH=/app/data/studymax.db`, so your folders and file list survive restarts.
+5. Add that address to the R2 CORS `AllowedOrigins`.
+6. Run `npm run register` once more from your computer without `DISCORD_DEV_GUILD_ID` set, so the commands work in every server (they can take a few minutes to appear).
 
 ---
 
@@ -151,6 +173,9 @@ It prints an address like `https://something-random.trycloudflare.com`. Put that
 | `FILE_RETENTION_DAYS` | Days before files are deleted | `7` |
 | `UPLOADS_PER_USER_PER_HOUR` | Upload links per person per hour | `10` |
 | `BLOCKED_EXTENSIONS` | File types that are refused | `exe,scr,bat,…` |
+| `TOOLS_MAX_MB` | Most data `/merge` and `/convert` handle at once | `50` |
+| `TOOLS_PER_USER_PER_HOUR` | Times each person can use `/merge` or `/convert` per hour | `20` |
+| `LIBREOFFICE_PATH` | Where LibreOffice's `soffice` is, if it isn't found by itself | empty |
 | `DATABASE_PATH` | Where the database file is saved | `./data/studymax.db` |
 
 ## How the code is organized
@@ -165,6 +190,7 @@ src/
   storage.js            talks to Cloudflare R2
   db.js                 the database (SQLite, built into Node)
   cleanup.js            hourly job that deletes expired files
+  convert.js            /merge and /convert: joins PDFs, converts pictures and Office files
   register-commands.js  `npm run register`
 public/upload.html      the upload page people see
 test/                   automated tests (`npm test`)

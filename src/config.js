@@ -31,6 +31,9 @@ export function loadLimits(env = process.env) {
       .split(',')
       .map((ext) => ext.trim().toLowerCase().replace(/^\./, ''))
       .filter(Boolean),
+    // /merge and /convert: biggest total input, and how many times each person can use them per hour.
+    toolsMaxBytes: number('TOOLS_MAX_MB', 50, env) * MB,
+    toolsPerUserPerHour: number('TOOLS_PER_USER_PER_HOUR', 20, env),
     // How long an upload link from /upload stays valid.
     uploadLinkMinutes: 30,
   };
