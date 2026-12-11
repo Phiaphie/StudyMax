@@ -20,6 +20,9 @@ The file never passes through Discord or the bot itself, so Discord's upload lim
 | `/settings` | Admins only: who can upload, where reports go, storage used. |
 | `/merge` | Join 2 to 8 files into one PDF. PDFs, pictures and Word/PowerPoint files can be mixed. |
 | `/convert` | Turn a file into a PDF, or into pictures (PNG, JPG or WebP). |
+| `/summarize` | Key points and important terms from a shared PDF or text file. |
+| `/practice-test` | A multiple-choice practice test from a file, with a hidden answer key and a printable copy. |
+| `/quiz` | Quiz yourself one question at a time with answer buttons, and get a score at the end. |
 | `/help` | Short guide for students. |
 
 ### Merging and converting files
@@ -125,6 +128,32 @@ The master key is only used for that one request and isn't saved anywhere. Don't
 
 **Avoiding surprises:** as long as you never add a payment method, Backblaze can't bill you. If you want an extra safety net anyway, open **Caps & Alerts** in the left menu, where you can set daily spending caps to **$0** and turn on email alerts. StudyMax also stops accepting uploads at 9 GB (`TOTAL_STORAGE_MB` in `.env`), so it stays under the 10 GB free storage.
 
+### Step 3b (optional): Turn on the study tools, for free
+
+`/summarize`, `/practice-test` and `/quiz` use an AI to read the file. StudyMax uses **Google's Gemini API free plan**, which needs **no credit card**. Without a card or billing account, Google has nothing to charge: when the free allowance runs out, Gemini just says "too many requests" and StudyMax tells people to try again later.
+
+1. Go to [Google AI Studio](https://aistudio.google.com/apikey) and sign in with a Google account.
+2. Click **Create API key**. If it asks, let it create a new project.
+3. Copy the key and put it in `.env`:
+   ```
+   AI_PROVIDER=gemini
+   AI_API_KEY=paste-your-key-here
+   ```
+
+To stay free forever: **don't** click "Set up billing" or "Upgrade" in AI Studio for this project. That's the only way charges could start.
+
+Good to know:
+
+- **Free limits.** Google doesn't publish fixed numbers any more; you can see yours in AI Studio under **Usage / Rate limits**. They reset every day at midnight Pacific time.
+- **Your data.** On the free plan, Google may use what's sent to Gemini (the file text and the AI's answers) to improve its products, and people at Google may read it. So the study tools are best for class notes and slides, not private or personal documents. Tell your users this in your privacy policy.
+- **Backup option: Groq.** Also free with no card. Make a key at [console.groq.com/keys](https://console.groq.com/keys) and set `AI_PROVIDER=groq`. Its free plan only takes small amounts of text per minute, so StudyMax only reads about the first 18,000 characters (roughly 6 to 8 pages) of each file.
+
+To protect the free allowance, StudyMax limits each person to **5 new study requests a day** and the whole bot to **100 a day** (change these in `.env`). A file that's already been summarized or quizzed is saved, so asking again doesn't count. Each `/quiz` and `/practice-test` picks a fresh mix from 15 saved questions.
+
+Study tools work with **PDFs** (that have real text, not scanned pictures) and **text files** like `.txt` or `.md`, up to 20 MB. Other files get a polite "not supported yet".
+
+If you skip this step, everything else works and the study commands just say they aren't set up.
+
 ### Step 4: Run it on your computer
 
 ```bash
@@ -197,6 +226,12 @@ It prints an address like `https://something-random.trycloudflare.com`. Put that
 | `TOOLS_PER_USER_PER_HOUR` | Times each person can use `/merge` or `/convert` per hour | `20` |
 | `LIBREOFFICE_PATH` | Where LibreOffice's `soffice` is, if it isn't found by itself | empty |
 | `DATABASE_PATH` | Where the database file is saved | `./data/studymax.db` |
+| `AI_PROVIDER` | `gemini`, `groq`, or `none` to turn study tools off | `gemini` |
+| `AI_API_KEY` | Your free Gemini (or Groq) key. Empty turns the study tools off. | empty |
+| `AI_MODEL` | Which AI model to use | `gemini-3.5-flash-lite` / `llama-3.3-70b-versatile` |
+| `AI_REQUESTS_PER_USER_PER_DAY` | New study requests per person per day | `5` |
+| `AI_REQUESTS_PER_DAY` | New study requests for the whole bot per day | `100` |
+| `AI_MAX_FILE_MB` | Biggest file the study tools will read | `20` |
 
 ## How the code is organized
 
@@ -206,6 +241,9 @@ src/
   config.js             reads .env
   bot.js                connects to Discord, routes slash commands
   commands.js           every slash command and the download card
+  study-commands.js     /summarize, /practice-test, /quiz and the quiz buttons
+  study.js              reads PDFs and text files, writes the AI instructions
+  ai.js                 talks to the AI (Gemini or Groq)
   server.js             the upload page API and download links
   storage.js            talks to the storage bucket (Backblaze B2, or any S3-compatible storage)
   db.js                 the database (SQLite, built into Node)
@@ -227,6 +265,7 @@ These are in the plan but not built yet:
 - **Malware scanning** (for example ClamAV). Right now only risky file types are blocked, and a zipped `.exe` would still get through.
 - **Paid plans** (Stripe or Ko-fi) for bigger files and more storage.
 - A takedown form on a website, in addition to `/report`.
+- The privacy policy should say that study tools send file text to Google (or Groq), and that on the free plan it may be used to improve their AI.
 
 Tip: set a reports channel in each server with `/settings reports-channel` so moderators see `/report` messages.
 
@@ -236,4 +275,4 @@ Tip: set a reports channel in each server with `/settings reports-channel` so mo
 npm test
 ```
 
-The tests use a fake storage bucket, so they don't need Discord or Backblaze accounts.
+The tests use a fake storage bucket and a fake AI, so they don't need Discord, Backblaze or AI accounts.

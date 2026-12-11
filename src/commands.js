@@ -7,6 +7,7 @@ import {
   newToken, newFileId, formatBytes, discordTimestamp, storageFullMessage, serverFullMessage, checkUpload, cleanFileName,
 } from './util.js';
 import { mergeToPdf, convertFile, contentTypeFor, ToolError } from './convert.js';
+import { studyCommandDefinitions, createStudyHandlers, loadStudyLimits } from './study-commands.js';
 
 const EPHEMERAL = MessageFlags.Ephemeral; // only the person who ran the command sees the reply
 const COLOR = 0x5865f2;
@@ -92,7 +93,7 @@ export const commandDefinitions = [
   new SlashCommandBuilder()
     .setName('help')
     .setDescription('How to use StudyMax'),
-].map((c) => c.setContexts(InteractionContextType.Guild).toJSON());
+].map((c) => c.setContexts(InteractionContextType.Guild).toJSON()).concat(studyCommandDefinitions);
 
 // ---------- Download card ----------
 
@@ -124,7 +125,7 @@ export function downloadCard(file, publicUrl) {
 
 // ---------- Handlers ----------
 
-export function createHandlers({ store, storage, limits, publicUrl }) {
+export function createHandlers({ store, storage, limits, publicUrl, ai = { enabled: false }, studyLimits = loadStudyLimits(), fetchFn }) {
   function isAdmin(interaction) {
     return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
   }
@@ -491,6 +492,11 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
         '`/merge` joins PDFs, pictures or Word files into one PDF.',
         '`/convert` turns Word, PowerPoint or pictures into PDF, or a PDF into pictures.',
         '',
+        '**Study tools** (PDF and text files):',
+        '`/summarize` gives you the key points of a file.',
+        '`/practice-test` makes a multiple-choice test with an answer key.',
+        '`/quiz` quizzes you one question at a time and gives you a score.',
+        '',
         `Free plan: up to ${formatBytes(limits.maxFileBytes)} per file. Please delete files you no longer need so there's room for everyone.`,
       ].join('\n'));
       return interaction.reply({ embeds: [embed], flags: EPHEMERAL });
@@ -510,7 +516,10 @@ export function createHandlers({ store, storage, limits, publicUrl }) {
     await interaction.respond(choices.slice(0, 25));
   }
 
-  return { handlers, autocomplete };
+  const study = createStudyHandlers({ store, storage, ai, studyLimits, resolveFile, fetchFn });
+  Object.assign(handlers, study.handlers);
+
+  return { handlers, autocomplete, onButton: study.onButton };
 }
 
 async function downloadAttachment(attachment) {
